@@ -119,6 +119,23 @@ FA950_TASK_INLINE Task Decode(const Shape& s, uint32_t index, uint32_t q, uint32
     const uint32_t tile = tail ? s.tailHeadTile : s.fullHeadTile;
     const uint32_t headTask = tail ? index - s.fullTasks : index % s.fullHeadTasks;
     Task t{};
+    // P0: for MHA / low-GQA long-Q, put the head on the outer dimension so a
+    // wave of cores works on one KV head and reuses its K/V in L2.  A Gray-code
+    // order spreads the causal work of the Q blocks across the cores.
+    const bool headMajor =
+        !tail && s.fullHeadTile == 1U && s.fullHeadTasks == heads && group <= 2U && s.fullBlocks >= 128U;
+    if (headMajor) {
+        const uint32_t qOrd = index % s.fullBlocks;
+        uint32_t qBlock = qOrd;
+        if ((s.fullBlocks & (s.fullBlocks - 1U)) == 0U) {
+            qBlock = qOrd ^ (qOrd >> 1U);
+        }
+        t.qStart = qBlock * qTile;
+        t.qRows = Min(qTile, q - t.qStart);
+        t.headStart = index / s.fullBlocks;
+        t.heads = 1U;
+        return t;
+    }
     t.qStart = (tail ? s.fullBlocks : index / s.fullHeadTasks) * qTile;
     t.qRows = Min(qTile, q - t.qStart);
     if (tile > group) {
